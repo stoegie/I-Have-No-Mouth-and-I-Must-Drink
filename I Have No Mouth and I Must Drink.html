@@ -1,0 +1,406 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>I Have No Mouth And I Must Drink: Overseer Edition</title>
+    <style>
+        body, html { 
+            margin: 0; padding: 0; overflow: hidden; 
+            background: #0f0c0a; font-family: 'Georgia', serif;
+            display: flex; justify-content: center; align-items: center; height: 100vh;
+            user-select: none;
+        }
+        #game-container {
+            position: relative;
+            width: 1000px;
+            height: 750px;
+            background: #e3d3b6;
+            border: 15px solid #2a1f1a;
+            box-shadow: 0 0 120px rgba(0,0,0,1);
+        }
+        canvas { position: absolute; top: 0; left: 0; }
+        .overlay {
+            position: absolute; inset: 0; background: rgba(18, 15, 13, 0.98);
+            display: flex; flex-direction: column; align-items: center; justify-content: center;
+            color: #e3d3b6; text-align: center; z-index: 500; padding: 50px;
+        }
+        #cookbook-ui {
+            position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%) scale(0);
+            width: 550px; height: 550px; background: #fdf5e6; border: 12px solid #3e2f2f;
+            padding: 40px; box-shadow: 0 0 150px rgba(0,0,0,0.9); z-index: 600; pointer-events: auto;
+            transition: transform 0.4s cubic-bezier(0.175, 0.885, 0.32, 1.275);
+            overflow-y: auto; color: #3e2f2f;
+        }
+        #cookbook-ui.open { transform: translate(-50%, -50%) scale(1); }
+        button {
+            background: #8b4513; color: #fff; border: 2px solid #3e2f2f; padding: 15px 30px;
+            font-size: 1.2rem; cursor: pointer; font-family: 'Georgia'; margin-top: 20px;
+            box-shadow: 4px 4px 0 #000;
+        }
+        button:hover { background: #a0522d; }
+        #tut-overlay {
+            position: absolute; top: 120px; left: 50%; transform: translateX(-50%);
+            width: 450px; background: #fff9eb; border: 4px solid #8b4513;
+            padding: 20px; text-align: center; z-index: 100; box-shadow: 10px 10px 0 rgba(0,0,0,0.3);
+        }
+        .blur { filter: blur(6px); }
+    </style>
+</head>
+<body>
+
+<div id="game-container">
+    <canvas id="gameCanvas" width="1000" height="750"></canvas>
+    
+    <div id="start-screen" class="overlay">
+        <h1 style="font-size: 3.5rem; color: #ff69b4; margin:0; text-shadow: 3px 3px 0 #000;">I HAVE NO MOUTH</h1>
+        <h2 style="margin-top:0; letter-spacing: 4px;">AND I MUST DRINK</h2>
+        <p style="max-width: 600px; line-height: 1.6;">
+            Guild Alchemist Shift #402. Administer bizarre tonics to mouthless warforged. 
+            Earn enough for the <b>Magical Girl Seraphina</b> figurine piece by piece.
+        </p>
+        <button onclick="initGame()">COMMENCE SHIFT</button>
+    </div>
+
+    <div id="level-clear-screen" class="overlay" style="display:none;">
+        <h1 style="color: #ff69b4;">PART ACQUIRED</h1>
+        <div id="reward-display" style="font-size: 1.5rem; font-weight: bold; margin: 20px 0;"></div>
+        <p id="reward-flavor" style="font-style: italic; color: #aaa; max-width: 500px;"></p>
+        <button onclick="startNextLevel()">CONTINUE SHIFT</button>
+    </div>
+
+    <div id="end-screen" class="overlay" style="display:none;">
+        <h1 id="end-status" style="font-size: 3rem; color: #ff0000;">TERMINATED</h1>
+        <div id="final-stats" style="font-size: 1.3rem; margin: 20px 0; border: 1px solid #444; padding: 20px;"></div>
+        <button onclick="location.reload()">RE-APPLY (SCAB)</button>
+    </div>
+
+    <div id="ui-layer">
+        <div id="tut-overlay" style="display:none;"></div>
+        <div id="cookbook-ui">
+            <div style="text-align:right; cursor:pointer; font-weight:bold; color:#8b0000;" onclick="toggleBook()">[ CLOSE ]</div>
+            <h1 style="text-align:center; border-bottom: 4px double #3e2f2f; margin-top:0;">ALCHEMY COOKBOOK</h1>
+            <div id="recipe-list"></div>
+        </div>
+    </div>
+</div>
+
+<script>
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+
+const state = {
+    money: 0, totalEarned: 0, strikes: 0, level: 1,
+    timeLeft: 100, isPaused: true, isBookOpen: false, tutStep: 0,
+    ingredients: [], methods: [],
+    stand: { 
+        x: 500, y: 530, contents: [], status: 'EMPTY', color: '#fff', 
+        floaters: [], flaskRadius: 55 
+    },
+    client: null, drag: null, selectedMethod: null,
+    frame: 0, particles: [], shake: 0, rewards: [], adminAnim: null
+};
+
+const ALL_INGREDIENTS = {
+    "Red Root": { color: "#a00", draw: (x,y,s=1) => { ctx.fillStyle="#800"; ctx.beginPath(); ctx.moveTo(x,y-15*s); ctx.bezierCurveTo(x+25*s,y,x-15*s,y+10*s,x,y+22*s); ctx.fill(); ctx.stroke(); } },
+    "Glimmer Dust": { color: "#fff", draw: (x,y,s=1) => { ctx.fillStyle="white"; for(let i=0; i<6; i++) ctx.fillRect(x-8*s+Math.random()*16*s, y-8*s+Math.random()*16*s, 3*s, 3*s); } },
+    "Blue Sludge": { color: "#00f", draw: (x,y,s=1) => { ctx.fillStyle="#00c"; ctx.beginPath(); ctx.arc(x,y,15*s,0,7); ctx.fill(); ctx.stroke(); } },
+    "Yellow Herb": { color: "#aa0", draw: (x,y,s=1) => { ctx.fillStyle="#aa0"; for(let i=0; i<3; i++) { ctx.save(); ctx.translate(x,y); ctx.rotate(i*2); ctx.fillRect(-4*s,-15*s,8*s,30*s); ctx.strokeRect(-4*s,-15*s,8*s,30*s); ctx.restore(); } } },
+    "Gunpowder": { color: "#444", draw: (x,y,s=1) => { ctx.fillStyle="#333"; ctx.beginPath(); ctx.moveTo(x-15*s,y+12*s); ctx.lineTo(x,y-15*s); ctx.lineTo(x+15*s,y+12*s); ctx.closePath(); ctx.fill(); ctx.stroke(); } },
+    "Void Essence": { color: "#408", draw: (x,y,s=1) => { ctx.fillStyle="#306"; ctx.beginPath(); ctx.arc(x,y,18*s,0,7); ctx.fill(); ctx.stroke(); } },
+    "Rusty Gears": { color: "#743", draw: (x,y,s=1) => { ctx.fillStyle="#743"; ctx.beginPath(); ctx.arc(x,y,14*s,0,7); ctx.fill(); ctx.stroke(); for(let i=0; i<6; i++){ ctx.save(); ctx.translate(x,y); ctx.rotate(i*Math.PI/3); ctx.fillRect(10*s,-2*s,5*s,4*s); ctx.restore(); } } }
+};
+
+const RECIPES_DB = {
+    "Healing Potion": ["Red Root", "Glimmer Dust"],
+    "Mana Flask": ["Blue Sludge", "Glimmer Dust"],
+    "Berserk Brew": ["Red Root", "Gunpowder"],
+    "Haste Juice": ["Yellow Herb", "Blue Sludge"],
+    "Void Lube": ["Void Essence", "Rusty Gears"],
+    "Crank Oil": ["Rusty Gears", "Gunpowder", "Red Root"],
+    "God-Metal Tonic": ["Void Essence", "Yellow Herb", "Glimmer Dust"],
+    "Existential Fluid": ["Blue Sludge", "Rusty Gears", "Void Essence"]
+};
+
+const METHODS_DB = {
+    "Injection": (x,y) => { ctx.strokeRect(x-2,y-18,4,20); drawLine(x-12,y-18,x+12,y-18); drawLine(x,y+5,x,y+25); },
+    "Suppository": (x,y) => { ctx.beginPath(); ctx.arc(x-10,y,12,1.5,4.7); ctx.stroke(); ctx.beginPath(); ctx.arc(x+10,y,12,4.7,1.5); ctx.stroke(); ctx.strokeRect(x-6,y-3,12,6); },
+    "Explosive": (x,y) => { ctx.beginPath(); for(let i=0; i<10; i++){ const r=i%2?20:10; ctx.lineTo(x+Math.cos(i)*r, y+Math.sin(i)*r);} ctx.closePath(); ctx.stroke(); },
+    "Cream": (x,y) => { ctx.beginPath(); ctx.moveTo(x-18,y+10); ctx.bezierCurveTo(x-18,y-30, x+18,y-30, x+18,y+10); ctx.stroke(); },
+    "Verbal Contract": (x,y) => { ctx.beginPath(); ctx.moveTo(x-18,y); ctx.quadraticCurveTo(x,y-18,x+18,y); ctx.quadraticCurveTo(x,y+18,x-18,y); ctx.stroke(); drawLine(x-18,y,x+18,y); }
+};
+
+const DIALOGUES = {
+    "generic": ["Alchemist: 'Why is the intake port... right there?' Unit: *Metallic screeching*", "Unit-X claims to have a soul. I claim it has a leaky cooling valve.", " 표준 보급형 유닛. No soul, just rust."],
+    "Injection": ["Stop wiggling or the needle goes through your motherboard.", "Soft seams only. I'm not breaking another needle today.", "One little puncture won't hurt. Well, it won't hurt *me*."],
+    "Suppository": ["Alchemist: 'Just sit still, shoving the capsule in.' Unit: *Vibrates suggestive-like*", "Exhaust port intake is undignified for both of us.", "Don't look at me like that. Port is port."],
+    "Explosive": ["Fire in the hole! Or near it. Close enough.", "Toss the bomb and pray the splash damage heals.", "Standard explosive delivery. Keep your distance, I value my skin."],
+    "Cream": ["Smear this medical grade sludge on your plating.", "It's sticky, green, and your only hope of staying functional.", "I'm not a spa worker, but the rust needs covering."],
+    "Verbal Contract": ["Read the fine print, machine. Legal alchemy is the most dangerous kind.", "Sign here, here, and here. Waiver for moral corruption included.", "Sign the bond before I pour. No signature, no juice."]
+};
+
+const LEVELS = [
+    { target: 200, recipes: ["Healing Potion", "Mana Flask"], meths: 3, reward: "Seraphina's Porcelain Boots", flavor: "Perfectly polished. Level 1 complete." },
+    { target: 450, recipes: ["Healing Potion", "Berserk Brew", "Haste Juice"], meths: 4, reward: "Synthetic Lace Wig", flavor: "Strawberry scented ozone hair. Level 2 complete." },
+    { target: 800, recipes: ["Void Lube", "Crank Oil", "Haste Juice"], meths: 5, reward: "High-Frequency Haptic Torso", flavor: "It hums when you touch it. Level 3 complete." },
+    { target: 1300, recipes: ["God-Metal Tonic", "Existential Fluid", "Void Lube"], meths: 5, reward: "Anatomically Questionable Internal Ports", flavor: "The final upgrades. Seraphina is now... fully functional." }
+];
+
+// --- UTILS ---
+
+function drawLine(x1, y1, x2, y2, jitter=1.2, weight=2) {
+    ctx.lineWidth = weight; ctx.beginPath(); ctx.moveTo(x1, y1);
+    const d = Math.hypot(x2-x1, y2-y1);
+    for(let i=0; i<d; i+=4) {
+        const t = i/d;
+        ctx.lineTo(x1+(x2-x1)*t + (Math.random()-0.5)*jitter, y1+(y2-y1)*t + (Math.random()-0.5)*jitter);
+    }
+    ctx.stroke();
+}
+
+function drawBox(x,y,w,h,fill,border=true) {
+    ctx.save(); ctx.fillStyle=fill; ctx.fillRect(x,y,w,h);
+    if(border){ drawLine(x,y,x+w,y); drawLine(x+w,y,x+w,y+h); drawLine(x+w,y+h,x,y+h); drawLine(x,y+h,x,y); }
+    ctx.restore();
+}
+
+function wrapText(text, x, y, maxWidth, lineHeight) {
+    const words = text.split(' ');
+    let line = ''; let currentY = y;
+    for(let n = 0; n < words.length; n++) {
+        const testLine = line + words[n] + ' ';
+        const metrics = ctx.measureText(testLine);
+        if (metrics.width > maxWidth && n > 0) {
+            ctx.fillText(line, x, currentY); line = words[n] + ' '; currentY += lineHeight;
+        } else { line = testLine; }
+    }
+    ctx.fillText(line, x, currentY);
+}
+
+// --- LOGIC ---
+
+function initGame() {
+    document.getElementById('start-screen').style.display = 'none';
+    state.isPaused = false;
+    setupLevel();
+    loop();
+}
+
+function resetStand() {
+    state.stand.contents = [];
+    state.stand.status = 'EMPTY';
+    state.stand.floaters = [];
+    state.selectedMethod = null;
+}
+
+function setupLevel() {
+    const lvl = LEVELS[state.level-1] || { target: 99999, recipes: Object.keys(RECIPES_DB), meths: 5 };
+    const needed = new Set();
+    lvl.recipes.forEach(r => RECIPES_DB[r].forEach(i => needed.add(i)));
+    state.ingredients = Array.from(needed).map((name, i) => ({
+        name, ...ALL_INGREDIENTS[name], x: 100 + i*90, y: 645, ox: 100 + i*90, oy: 645
+    }));
+    state.methods = Object.keys(METHODS_DB).slice(0, lvl.meths).map((m, i) => ({ name: m, x: 890, y: 150 + i*95 }));
+    resetStand();
+    document.getElementById('recipe-list').innerHTML = lvl.recipes.map(r => `<div class="recipe-card"><b>${r}</b><br>Mix: ${RECIPES_DB[r].join(" + ")}</div>`).join('');
+    if(state.level === 1 && state.tutStep === 0) startTut();
+    else spawnClient();
+}
+
+function startTut() {
+    state.isPaused = true; state.tutStep = 1;
+    document.getElementById('tut-overlay').style.display = 'block';
+    state.client = { name: "TRAIN-BOT", type: 'Juggernaut', needs: "Healing Potion", via: "Injection", dialogue: "Instructional unit online. Please don't puncture my primary core." };
+    updateTut();
+}
+
+function updateTut() {
+    const txts = ["", "Open the <b>Cookbook</b>.", "Drag <b>Red Root</b> and <b>Glimmer Dust</b> into the flask.", "Click <b>Flask</b> to brew.", "Click <b>Injection</b> tool on right.", "Click <b>Flask</b> to launch!"];
+    document.getElementById('tut-overlay').innerHTML = txts[state.tutStep];
+}
+
+function spawnClient() {
+    const lvl = LEVELS[state.level-1] || LEVELS[LEVELS.length-1];
+    const via = state.methods[Math.floor(Math.random() * state.methods.length)].name;
+    const pool = Math.random() > 0.4 ? DIALOGUES[via] : DIALOGUES["generic"];
+    state.client = {
+        name: "UNIT-" + Math.floor(Math.random()*9999),
+        type: Math.random() > 0.5 ? 'Juggernaut' : 'Scout',
+        needs: lvl.recipes[Math.floor(Math.random()*lvl.recipes.length)],
+        via: via,
+        dialogue: pool[Math.floor(Math.random() * pool.length)]
+    };
+    state.timeLeft = 100;
+}
+
+function administer() {
+    const brew = Object.keys(RECIPES_DB).find(k => 
+        RECIPES_DB[k].length === state.stand.contents.length && RECIPES_DB[k].every(i => state.stand.contents.includes(i))
+    );
+    state.adminAnim = { x: state.stand.x, y: state.stand.y, color: state.stand.color, type: state.selectedMethod, progress: 0 };
+    const win = brew === state.client.needs && state.selectedMethod === state.client.via;
+    setTimeout(() => {
+        if(win) { state.money += 100; state.totalEarned += 100; spawnParticles(500, 250, state.stand.color, 40); }
+        else { state.strikes++; state.shake = 25; spawnParticles(500, 250, "#f00", 60); }
+        if(state.strikes >= 3) terminate();
+        else if(state.money >= (LEVELS[state.level-1] ? LEVELS[state.level-1].target : 99999)) levelClear();
+        else { resetStand(); spawnClient(); }
+        state.adminAnim = null;
+    }, 800);
+}
+
+function levelClear() {
+    state.isPaused = true;
+    const lvl = LEVELS[state.level-1];
+    state.rewards.push(lvl.reward);
+    document.getElementById('level-clear-screen').style.display = 'flex';
+    document.getElementById('reward-display').innerHTML = `Part: <span style="color:#ff69b4">${lvl.reward}</span>`;
+    document.getElementById('reward-flavor').innerText = lvl.flavor;
+}
+
+function startNextLevel() {
+    document.getElementById('level-clear-screen').style.display = 'none';
+    state.level++; state.money = 0; state.isPaused = false; setupLevel();
+}
+
+function terminate() {
+    state.isPaused = true;
+    document.getElementById('end-screen').style.display = 'flex';
+    document.getElementById('final-stats').innerHTML = `Lvl: ${state.level} | Fund: $${state.totalEarned}<br>Collected: ${state.rewards.join(', ') || "A pile of rust."}`;
+}
+
+function spawnParticles(x,y,c,n) {
+    for(let i=0; i<n; i++) state.particles.push({ x, y, vx:(Math.random()-0.5)*18, vy:(Math.random()-0.5)*18, l:1, c });
+}
+
+function loop() {
+    state.frame++; ctx.clearRect(0,0,1000,750);
+    if(state.shake > 0) { ctx.translate(Math.random()*state.shake-state.shake/2, Math.random()*state.shake-state.shake/2); state.shake *= 0.94; }
+
+    // Table
+    ctx.fillStyle = "#d3c3a6"; ctx.fillRect(0, 590, 1000, 160); drawLine(0, 590, 1000, 590, 2, 4);
+    drawBox(825, 80, 130, 500, "rgba(0,0,0,0.05)"); 
+    drawBox(30, 30, 100, 130, "#5d4037"); ctx.fillStyle="#fff"; ctx.font="bold 12px Georgia"; ctx.fillText("COOKBOOK", 42, 100);
+
+    if(state.client) {
+        // Stats & Ledger
+        drawBox(20, 200, 220, 140, "#fdf5e6");
+        ctx.fillStyle="#3e2f2f"; ctx.textAlign="left"; ctx.font="bold 13px Georgia";
+        ctx.fillText("PATIENT LEDGER:", 40, 230); ctx.fillStyle="#8b0000"; ctx.fillText(`NEEDS: ${state.client.needs}`, 40, 260); ctx.fillStyle="#00008b"; ctx.fillText(`VIA: ${state.client.via}`, 40, 290);
+        
+        // Dialogue Box (Moved UP to avoid stand)
+        ctx.textAlign="center"; ctx.font="italic 13px Georgia"; 
+        drawBox(300, 80, 440, 60, "rgba(255,255,255,0.7)"); 
+        ctx.fillStyle="#000"; wrapText(state.client.dialogue, 520, 105, 420, 16);
+
+        // Client
+        ctx.save(); ctx.translate(500, 250 + Math.sin(state.frame*0.06)*8); const g = ctx.createLinearGradient(-50, -100, 50, 100); g.addColorStop(0, '#555'); g.addColorStop(1, '#111'); ctx.fillStyle = g; ctx.strokeStyle="#000";
+        if(state.client.type==='Juggernaut'){ ctx.fillRect(-70, -80, 140, 150); ctx.strokeRect(-70, -80, 140, 150); ctx.fillRect(-35,-120,70,40); }
+        else { ctx.beginPath(); ctx.moveTo(0,-115); ctx.lineTo(55,60); ctx.lineTo(-55,60); ctx.closePath(); ctx.fill(); ctx.stroke(); ctx.beginPath(); ctx.arc(0,-125,22,0,7); ctx.fill(); ctx.stroke(); }
+        ctx.fillStyle="#f00"; ctx.shadowBlur=15; ctx.shadowColor="red"; ctx.fillRect(-22,-118,44,4); ctx.restore();
+    }
+
+    // Flask
+    const s = state.stand; ctx.save(); ctx.translate(s.x, s.y); ctx.strokeStyle="#3e2f2f"; ctx.lineWidth=4; 
+    drawLine(-45, 60, -70, 110); drawLine(45, 60, 70, 110); 
+    ctx.beginPath(); ctx.arc(0,0, 60, 0, 7); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(-20, -55); ctx.lineTo(-20, -100); ctx.lineTo(20, -100); ctx.lineTo(20, -55); ctx.stroke();
+
+    // Purge Lever
+    ctx.save(); ctx.translate(85, 45); drawLine(0, 0, 15, 25); ctx.fillStyle="#a00"; ctx.beginPath(); ctx.arc(15, 25, 8, 0, 7); ctx.fill(); ctx.stroke(); ctx.fillStyle="#000"; ctx.font="bold 9px Arial"; ctx.fillText("PURGE", -10, 35); ctx.restore();
+
+    if(s.contents.length > 0) { 
+        ctx.fillStyle = s.status === 'BREWED' ? s.color : "rgba(0,0,0,0.05)"; 
+        ctx.beginPath(); ctx.arc(0,0, 55, 0, 7); ctx.fill(); 
+        if(s.status === 'BREWING') { ctx.fillStyle = "orange"; for(let i=0; i<5; i++) ctx.fillRect(-25+i*11, 65+Math.random()*12, 6, 20); } 
+    }
+
+    // Physic Icons inside Flask
+    s.floaters.forEach((f, i) => {
+        f.x += f.vx; f.y += f.vy;
+        const d = Math.hypot(f.x, f.y);
+        if(d > s.flaskRadius - 12) {
+            const angle = Math.atan2(f.y, f.x);
+            f.vx = -Math.cos(angle) * Math.abs(f.vx); f.vy = -Math.sin(angle) * Math.abs(f.vy);
+            f.x = Math.cos(angle) * (s.flaskRadius - 12); f.y = Math.sin(angle) * (s.flaskRadius - 12);
+        }
+        s.floaters.forEach((other, j) => {
+            if(i === j) return;
+            const dist = Math.hypot(f.x - other.x, f.y - other.y);
+            if(dist < 22) { [f.vx, other.vx] = [other.vx, f.vx]; [f.vy, other.vy] = [other.vy, f.vy]; }
+        });
+        ALL_INGREDIENTS[f.name].draw(f.x, f.y, 0.6);
+    });
+    ctx.restore();
+
+    state.ingredients.forEach(ing => { 
+        const isHover = state.drag && Math.hypot(state.drag.x - state.stand.x, state.drag.y - state.stand.y) < 100;
+        if(ing === state.drag && isHover) { ctx.save(); ctx.shadowBlur=15; ctx.shadowColor="white"; }
+        ing.draw(ing.x, ing.y); ctx.fillStyle="#000"; ctx.textAlign="center"; ctx.font="11px Georgia"; ctx.fillText(ing.name, ing.x, ing.y+35);
+        if(ing === state.drag && isHover) ctx.restore();
+    });
+
+    state.methods.forEach(m => { 
+        const isSel = state.selectedMethod === m.name; if(isSel) { ctx.save(); ctx.shadowBlur=25; ctx.shadowColor="gold"; ctx.lineWidth=6; ctx.strokeStyle="#ffd700"; } 
+        METHODS_DB[m.name](m.x, m.y, isSel); if(isSel) ctx.restore(); 
+        ctx.fillStyle="#000"; ctx.textAlign="center"; ctx.font="10px Georgia"; ctx.fillText(m.name, m.x, m.y+40); 
+    });
+
+    if(state.adminAnim) {
+        const a = state.adminAnim; a.progress += 0.04; const tx = 500, ty = 250; let cx, cy;
+        if(a.type === 'Injection') { cx = a.x + (tx-a.x)*a.progress; cy = a.y + (ty-a.y)*a.progress; }
+        else if(a.type === 'Explosive' || a.type === 'Suppository') { cx = a.x + (tx-a.x)*a.progress; cy = a.y + (ty-a.y)*a.progress - Math.sin(a.progress*Math.PI)*150; }
+        else { cx = a.x + (tx-a.x)*a.progress + Math.sin(a.progress*10)*20; cy = a.y + (ty-a.y)*a.progress; }
+        ctx.save(); ctx.translate(cx, cy); ctx.fillStyle=a.color; ctx.strokeStyle="#333";
+        if(a.type === 'Injection') { drawLine(0, 0, 0, -30, 2, 4); } else if(a.type === 'Explosive') { ctx.beginPath(); ctx.arc(0,0,18,0,7); ctx.fill(); ctx.stroke(); ctx.fillStyle="#f00"; ctx.fillRect(-2,-25,4,10); } else if(a.type === 'Suppository') { ctx.fillRect(-10,-18,20,36); ctx.strokeRect(-10,-18,20,36); } else if(a.type === 'Cream') { for(let i=0; i<8; i++) { ctx.beginPath(); ctx.arc((i-4)*4, Math.random()*15, 10, 0, 7); ctx.fill(); } } else { ctx.fillRect(-20,-12,40,24); ctx.strokeRect(-20,-12,40,24); ctx.fillStyle="#000"; ctx.font="bold 9px Arial"; ctx.fillText("LAW", 0, 6); }
+        ctx.restore(); if(a.progress > 0.85 && a.type === 'Explosive') { state.shake = 10; spawnParticles(cx, cy, "orange", 2); }
+    }
+
+    state.particles.forEach((p,i) => { p.x+=p.vx; p.y+=p.vy; p.l-=0.02; ctx.globalAlpha=p.l; ctx.fillStyle=p.c; ctx.beginPath(); ctx.arc(p.x,p.y,4,0,7); ctx.fill(); if(p.l<=0) state.particles.splice(i,1); });
+    ctx.globalAlpha=1;
+
+    drawBox(200, 15, 600, 45, "#fdf5e6"); ctx.fillStyle="#3e2f2f"; ctx.fillRect(210, 25, 580 * (state.timeLeft/100), 25);
+    ctx.textAlign="left"; ctx.font="bold 18px Georgia"; ctx.fillText(`FUND: $${state.money} / $${(LEVELS[state.level-1] ? LEVELS[state.level-1].target : '∞')}`, 750, 690); ctx.fillStyle="red"; ctx.fillText(`STRIKES: ${"X".repeat(state.strikes)}`, 750, 725); ctx.fillStyle="#3e2f2f"; ctx.fillText(`LVL ${state.level}: ${ (LEVELS[state.level-1] ? LEVELS[state.level-1].name : 'Endless Night') }`, 30, 715);
+
+    if(!state.isPaused && !state.isBookOpen) {
+        state.timeLeft -= 0.04; if(state.timeLeft <= 0) { state.strikes++; resetStand(); spawnClient(); if(state.strikes>=3) terminate(); }
+    }
+    ctx.setTransform(1,0,0,1,0,0); requestAnimationFrame(loop);
+}
+
+// --- INPUT HANDLER ---
+canvas.onmousedown = (e) => {
+    const r = canvas.getBoundingClientRect(); const mx = e.clientX-r.left, my = e.clientY-r.top;
+    
+    // Purge Check
+    if(mx > 570 && mx < 610 && my > 560 && my < 610) { resetStand(); return; }
+
+    if(mx < 150 && my < 160) { if(state.tutStep === 0 || state.tutStep === 1) { toggleBook(); if(state.tutStep === 1) { state.tutStep = 2; updateTut(); } } return; }
+    state.ingredients.forEach(ing => { if(Math.hypot(mx-ing.x, my-ing.y) < 35) { if(state.tutStep === 0 || state.tutStep === 2) state.drag = ing; } });
+    state.methods.forEach(m => { if(Math.hypot(mx-m.x, my-m.y) < 45) { if(state.tutStep === 0 || state.tutStep === 4) { state.selectedMethod = m.name; if(state.tutStep===4 && m.name==="Injection"){ state.tutStep=5; updateTut(); } } } });
+    
+    if(Math.hypot(mx-state.stand.x, my-state.stand.y) < 75) {
+        const required = RECIPES_DB[state.client.needs].length;
+        if(state.stand.status === 'EMPTY' && state.stand.contents.length >= required) {
+            if(state.tutStep === 0 || state.tutStep === 3) { state.stand.status = 'BREWING'; setTimeout(() => { state.stand.status = 'BREWED'; const found = Object.keys(RECIPES_DB).find(k => RECIPES_DB[k].length===state.stand.contents.length && RECIPES_DB[k].every(i=>state.stand.contents.includes(i))); state.stand.color = found ? ALL_INGREDIENTS[RECIPES_DB[found][0]].color : "#666"; }, 1000); if(state.tutStep === 3) { state.tutStep = 4; updateTut(); } }
+        } else if(state.stand.status === 'BREWED' && state.selectedMethod) { if(state.tutStep === 0 || state.tutStep === 5) { administer(); if(state.tutStep === 5) { state.tutStep = 0; state.isPaused = false; document.getElementById('tut-overlay').style.display='none'; } } }
+    }
+};
+
+window.onmousemove = (e) => { if(state.drag) { const r = canvas.getBoundingClientRect(); state.drag.x = e.clientX-r.left; state.drag.y = e.clientY-r.top; }};
+
+window.onmouseup = () => { if(state.drag) { 
+    if(Math.hypot(state.drag.x-state.stand.x, state.drag.y-state.stand.y) < 85) { 
+        const required = RECIPES_DB[state.client.needs].length;
+        if(state.stand.contents.length < required) {
+            state.stand.contents.push(state.drag.name);
+            state.stand.floaters.push({ x: (Math.random()-0.5)*20, y: (Math.random()-0.5)*20, vx: (Math.random()-0.5)*3, vy: (Math.random()-0.5)*3, name: state.drag.name });
+            if (state.tutStep === 2 && state.stand.contents.length === required) { state.tutStep = 3; updateTut(); }
+        } 
+    } 
+    state.drag.x = state.drag.ox; state.drag.y = state.drag.oy; state.drag = null; 
+} };
+
+function toggleBook() { state.isBookOpen = !state.isBookOpen; document.getElementById('cookbook-ui').classList.toggle('open', state.isBookOpen); canvas.classList.toggle('blur', state.isBookOpen); }
+</script>
+</body>
+</html>
